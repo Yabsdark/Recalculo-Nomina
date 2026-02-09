@@ -1,0 +1,146 @@
+
+==================== PÁGINA 1 ====================
+
+Comprobante Fiscal Digital por Internet
+ASF SERVICIOS FINANCIEROS
+Fecha:
+15/May/2025
+Hora:
+16:54:03
+RFC:
+ASF1005192E4
+Reg Pat: B4754285103
+601 General de Ley Personas Morales
+Reg Fiscal:
+Lugar de expedición:
+36620
+006 - HUGO CAMARENA CORNEJO
+Ejercicio: 2025
+-
+Periodo:
+9 04 Quincenal
+01/May/2025 15/May/2025
+RFC:
+CACH920223BX4
+Días de Pago:
+15.000
+CURP:
+CACH920223HGTMRG08
+Fecha Ini Relación Lab: 16/Sep/2014
+Fecha Pago:
+15/May/2025
+Jornada:
+01 Diurna
+Puesto:
+DIRECTOR DE BANCA
+NSS:
+35149293736
+Depto:
+DIRECCION DE BANCA
+SBC:  $
+2,022.33
+Domicilio Fiscal:
+36620
+Régimen fiscal: 605 Sueldos y Salarios e Ingresos Asimilados a Salarios
+Percepciones
+Deducciones
+Agrup   
+SAT
+No.
+Concepto
+Gravado
+Exento
+Total Agrup  
+SAT
+No.
+Concepto
+Total 1
+P    001 001
+Sueldo
+28,500.00
+0.00
+28,500.00 001
+052
+I.M.S.S.
+821.43
+OP 999 099
+Ajuste al neto
+0.04 002
+045
+I.S.R. mes
+5,819.89
+OP 002 035
+Subs al Empleo mes
+0.00 004
+176
+Seguro de Vida Metlife
+692.32
+004
+177
+Credito Nomina ASF
+1,678.40
+Subtotal $
+28,500.04
+Descuentos $
+3,192.15
+Retenciones $
+5,819.89
+Total $
+19,488.00
+28,500.00
+0.00
+28,500.04
+Total Percepc. más Otros Pagos  $
+Incapacidades
+Dias
+Tipo
+Imp. Mnt.
+Horas Extras
+Dias
+Tipo
+Horas
+Importe
+Importe con letra
+diecinueve mil cuatrocientos ochenta y ocho pesos 
+00/100 M.N.
+Se puso a mi disposición el archivo XML correspondiente y recibí de la empresa
+arriba mencionada la cantidad neta a que este documento se refiere estando
+conforme con las percepciones y deducciones que en él aparecen especificados.
+Firma del empleado
+Este documento es una representación impresa de un CFDI
+PUE - Pago en una sola exhibición
+Emitido desde: CONTPAQi® Nóminas
+Serie del Certificado del emisor:
+00001000000708211229
+Folio Fiscal UUID:
+58DAB8DF-9EBD-460A-A8A2-55473C897A36
+No. de serie del Certificado del SAT:
+00001000000709182898
+Fecha y hora de certificación:
+2025-05-15T16:54:13
+Sello digital del CFDI
+binMeBNdubmQxT1lYSSLBBnXz+SSEsVh7c16SGpQVIG5pG00m3c+i5aK0oTh/NHR3lDmgVRFUPpClcBfisR0r46kv1PggcwU2yeMQq4e5lI5ftyHTVrN1CWj2nDjnApi+Uto9/7tob 
+gLP6laGiOdM5SVB30IR/AlwX0CWpirU9oGE6MBxgNNNH1yoH+8B+CxtBWYS1XNY/TcGbqmlKpQzjVvVWyk+jVM12q8ta9myxtDHf8mZezizpwlqvx91A87AOzb940XtHlkWS8Feyg4 
+I9wxVnpu9mLWmr8p7F7QYucyvwBER/+c2Pu/MFkI28FQc/CKgMrWJJWSfz91NnfXIQ==
+Sello del SAT
+gySxx+G6OHHMucu5WZQddS7m5trqhL31cFH4aHUjRTO4lr6KBgezCQfB9QU/VP9obxC5Q3UDQryvXJmO9n1OUa0+0TEwjPwrRi0YqHKs9LSXK1c59KtkCft6e10qGjLaYQxc68Zi8X 
+yZ8TCW6UPJr+iN934ZcFAZ8/qaZGKTx2swgbABPvyZKgXtJ9X2ubIg0+ctptI7EiMPmHzK3w4PXPj6xkgXy4ESENhN32TSSIcSwf1BCkMSmUJifnev47azqNwJPa1/EeKmuTUtP4KE 
+nddX0Zi4dCKNG5NL/up3oTIN2ali7uLFIbrfRJnTyWrsU2/BG+3g89PwL6lB5UW+0A==
+Cadena original del complemento del certificación digital del SAT
+||1.1|58DAB8DF-9EBD-460A-A8A2-55473C897A36|2025-05-15T16:54:13|MAS0810247C0|binMeBNdubmQxT1lYSSLBBnXz+SSEsVh7c16SGpQVIG5pG00m3c+i5aK0oTh/N 
+HR3lDmgVRFUPpClcBfisR0r46kv1PggcwU2yeMQq4e5lI5ftyHTVrN1CWj2nDjnApi+Uto9/7tobgLP6laGiOdM5SVB30IR/AlwX0CWpirU9oGE6MBxgNNNH1yoH+8B+CxtBWYS1XN 
+Y/TcGbqmlKpQzjVvVWyk+jVM12q8ta9myxtDHf8mZezizpwlqvx91A87AOzb940XtHlkWS8Feyg4I9wxVnpu9mLWmr8p7F7QYucyvwBER/+c2Pu/MFkI28FQc/CKgMrWJJWSfz91Nn 
+fXIQ==|00001000000709182898||
+Versión comprobante:
+4.0
+Versión complemento:
+1.2
+Uso CFDI: CN01    Objeto Impuesto: 01
+Hoja
+1
+de
+1
+2
+1
+70-2/4-1
+70-2/4-1
