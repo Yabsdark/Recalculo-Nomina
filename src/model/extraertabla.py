@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import tkinter as tk
+from tkinter import filedialog
 
 import pdfplumber
 import pandas as pd
@@ -23,10 +25,9 @@ def extraer_datos_nomina(ruta_pdf):
     # Captura: (1) Tipo, (2) Concepto, (3) Gravado, (4) Exento, (5) Total
     patron_p = re.compile(r"(P|OP)\s+\d+\s+\d+\s+(.+?)\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})")
     
-    # Regex Deducciones (D)
+    # Regex Deducciones (D) flexible (sin anchor ^) para buscar multiples en linea
     # Captura: (1) Agrup, (2) No, (3) Concepto, (4) Total
-    # Usamos anchor ^\s* para validar que sea inicio de cadena (tras posible limpieza)
-    patron_d = re.compile(r"^\s*(\d{3})\s+(\d{3})\s+(.+?)\s+([\d,]+\.\d{2})")
+    patron_d = re.compile(r"(\d{3})\s+(\d{3})\s+(.+?)\s+([\d,]+\.\d{2})")
 
     with pdfplumber.open(ruta_pdf) as pdf:
         pagina = pdf.pages[0] 
@@ -58,7 +59,7 @@ def extraer_datos_nomina(ruta_pdf):
                 tipo = match_p.group(1)     # P o OP
                 concepto = match_p.group(2) # Concepto
                 
-                # Ignorar Subsidio solo para P/OP
+                # Ignorar Subsidio solo para P/OP (pero permitir continuar para buscar deducciones)
                 if "subs al empleo" not in concepto.lower():
                     gravado_str = match_p.group(3)
                     exento_str = match_p.group(4)
@@ -89,20 +90,25 @@ def extraer_datos_nomina(ruta_pdf):
             # Si hubo match_p, buscamos DESPUES. 
             # Si no hubo match_p, buscamos en toda la linea (offset=0).
             remainder = linea_clean[offset:]
-            match_d = patron_d.search(remainder)
             
-            if match_d:
+            # Usamos finditer para encontrar todas las posibles deducciones en el resto de la línea
+            for match_d in patron_d.finditer(remainder):
                 # Deducción detectada
                 # Captura: (1)=Agrup, (2)=No, (3)=Concepto, (4)=Total
-                concepto_d = match_d.group(3)
+                concepto_d = match_d.group(3).strip()
                 total_str_d = match_d.group(4)
                 
+                # HEURISTICA: Si capturamos "Subs al Empleo" aquí, es una Percepción (OP) 
+                # que falló en patron_p (probalemente por faltar columnas) -> IGNORAR como deducción
+                if "subs al empleo" in concepto_d.lower():
+                    continue
+
                 try:
                     total_float_d = float(total_str_d.replace(',', ''))
                     
                     data_deducciones.append({
                         "Tipo": "D", # Deducción
-                        "Concepto": concepto_d.strip(),
+                        "Concepto": concepto_d,
                         "Total": total_float_d,
                         "Total_Str": total_str_d
                     })
@@ -113,205 +119,393 @@ def extraer_datos_nomina(ruta_pdf):
     df_d = pd.DataFrame(data_deducciones)
     return df_p, df_d, empleado
 
-def marcar_pdf(ruta_origen: Path, ruta_salida: Path, df_percepciones: pd.DataFrame):
+def buscar_y_marcar_linea(page, concepto_texto, monto_texto, texto_rojo, texto_azul, ajuste_y=-3, resaltar=False):
+    """
+    Busca una línea por concepto y monto, y la marca (Rojo izq, Azul der).
+    Retorna True si marcó, False si no encontró.
+    """
+    # 1. Buscar concepto
+    concept_instances = page.search_for(concepto_texto)
+    if not concept_instances:
+        print(f"No pude ubicar el texto del concepto: {concepto_texto}")
+        return False
+        
+    monto_rect = None
+    
+    # Estrategia 1: Búsqueda exacta del monto (Intento rápido)
+    valor_instances = page.search_for(monto_texto)
+    if valor_instances:
+        # Emparejar por cercanía vertical
+        min_dist_y = 5.0 
+        for c_rect in concept_instances:
+            for v_rect in valor_instances:
+                dist = abs(c_rect.y1 - v_rect.y1)
+                if dist < min_dist_y: 
+                    if c_rect.x1 < v_rect.x0: # Concepto debe estar a la izquierda
+                        monto_rect = v_rect
+                        min_dist_y = dist
+
+    # Estrategia 2: Si falla exacto, buscar cualquier número a la derecha del concepto ALINEADO VERTICALMENTE
+    if not monto_rect:
+        print(f"Búsqueda exacta de monto '{monto_texto}' falló. Intentando buscar número a la derecha...")
+        for c_rect in concept_instances:
+            # Area a la derecha del concepto (con margen amplio, luego filtraremos)
+            clip_rect = fitz.Rect(c_rect.x1, c_rect.y0 - 5, page.rect.width, c_rect.y1 + 5)
+            words = page.get_text("words", clip=clip_rect)
+            # Ordenamos por X para tomar el más cercano a la derecha
+            words.sort(key=lambda w: w[0]) 
+            
+            c_mid_y = (c_rect.y0 + c_rect.y1) / 2
+            
+            for w in words:
+                text = w[4]
+                w_mid_y = (w[1] + w[3]) / 2
+                
+                # FILTRO DE ALINEACION VERTICAL ESTRICTO
+                if abs(w_mid_y - c_mid_y) > 2: # Solo palabras en la misma linea visual (+/- 2 pt)
+                    continue
+                
+                # Regex simple de monto (números, comas, punto, 2 decimales)
+                if re.match(r"[\d,]+\.\d{2}", text):
+                    monto_rect = fitz.Rect(w[:4])
+                    print(f"Encontrado monto alternativo visual (alineado): '{text}' para concepto '{concepto_texto}'")
+                    break
+            if monto_rect:
+                break
+    
+    if monto_rect:
+        # Opción de Resaltado
+        if resaltar:
+            annot = page.add_highlight_annot(monto_rect)
+            annot.set_colors(stroke=(1, 1, 0)) # Amarillo
+            annot.update()
+
+        # Rojo a la izquierda
+        ancho_rojo = fitz.get_text_length(texto_rojo, fontname="helv", fontsize=9)
+        x_rojo = monto_rect.x0 - ancho_rojo - 4
+        page.insert_text((x_rojo, monto_rect.y1 + ajuste_y), texto_rojo, color=(1, 0, 0), fontsize=9, fontname="helv")
+        
+        # Azul a la derecha
+        x_azul = monto_rect.x1 + 4
+        page.insert_text((x_azul, monto_rect.y1 + ajuste_y), texto_azul, color=(0, 0, 1), fontsize=9, fontname="helv")
+        
+        print(f"MARCADO: '{concepto_texto}' -> Rojo: {texto_rojo}, Azul: {texto_azul}")
+        return True
+    
+    print(f"No encontré ubicación gráfica para '{concepto_texto}'.")
+    return False
+
+def marcar_pdf(ruta_origen: Path, ruta_salida: Path, df_percepciones: pd.DataFrame, df_deducciones: pd.DataFrame, opcion: int = 1, indice: int = 1, emp_data: dict = None):
     """
     Busca los montos extraídos en el PDF y dibuja marcas.
-    Ahora recibe solo el DataFrame de Percepciones para decidir qué marcar.
+    Parametros:
+      - opcion: Configuración de marcado (1, 2 o 3).
+      - indice: Número consecutivo para el texto rojo (70-2/4-{indice}).
     """
     doc = fitz.open(ruta_origen)
     page = doc[0]  # Trabajamos en la página 1
     
-    # AJUSTE VERTICAL común
-    # Negativo = sube (ej. -2), Positivo = baja (ej. 2)
-    ajuste_y = -3 
-    
-    # Decidimos modo de operacion
-    # Si hay > 1 concepto de TIPO P o OP (ya filtrado)
-    modo_total = len(df_percepciones) > 1
-    
-    if modo_total:
-        print(f"Detectados {len(df_percepciones)} conceptos (> 1). Modo 'Total' activado.")
-        
-        # Frase objetivo y claves
-        key_phrase = "Total Percepc. más Otros Pagos"
-        texto_rojo = "70-2_4-1"
-        texto_azul = "1"
-        
-        instances = page.search_for(key_phrase)
-        if not instances:
-            # Intento sin el " más Otros Pagos" por si acaso cambia ligeramente
-            key_phrase = "Total Percepc."
-            instances = page.search_for(key_phrase)
-            
-        if instances:
-            # Tomamos la primera instancia encontrada
-            label_rect = instances[0]
-            
-            # Buscar palabras a la derecha dentro de la misma linea visual
-            # Definimos clip rect: desde donde termina la etiqueta hasta el fin de página
-            clip_rect = fitz.Rect(label_rect.x1, label_rect.y0 - 5, page.rect.width, label_rect.y1 + 5)
-            words = page.get_text("words", clip=clip_rect)
-            # Ordenamos por posición X (izquierda a derecha) para tomar el primer número
-            words.sort(key=lambda w: w[0])
-            
-            monto_rect = None
-            monto_text = ""
-            
-            for w in words:
-                text = w[4]
-                # Buscamos patron de monto: digitos, coma opcional, punto, 2 digitos
-                if re.match(r"[\d,]+\.\d{2}", text):
-                    monto_rect = fitz.Rect(w[:4])
-                    monto_text = text
-                    break
-            
-            if monto_rect:
-                # DIBUJAR
-                
-                # AJUSTE PARA MODO TOTAL:
-                # El usuario pidió "más arriba" para evitar chocar con el texto "Total Percepc..."
-                # Usaremos un ajuste Y mayor (negativo sube) y alinearemos el rojo 
-                # al inicio del número (x0) en vez de a su izquierda, para que quede encima del valor.
-                ajuste_y_total = -11 
-                
-                # Rojo: alineado con el inicio del número (x0), pero arriba
-                x_rojo = monto_rect.x0
-                page.insert_text((x_rojo, monto_rect.y1 + ajuste_y_total), texto_rojo, color=(1, 0, 0), fontsize=9, fontname="helv")
-                
-                # Azul: a la derecha del número, también arriba
-                x_azul = monto_rect.x1 + 4
-                page.insert_text((x_azul, monto_rect.y1 + ajuste_y_total), texto_azul, color=(0, 0, 1), fontsize=9, fontname="helv")
-                
-                print(f"MARCADO (Modo Total): '{key_phrase}' ({monto_text}) -> Rojo: {texto_rojo}, Azul: {texto_azul}")
-            else:
-                print(f"Encontré '{key_phrase}' pero no vi monto válido numérico a su derecha.")
-        else:
-            print("No se encontró la frase 'Total Percepc. más Otros Pagos' en el PDF.")
-
+    # Configuración del texto rojo según opción
+    if opcion == 2:
+        texto_rojo = f"70-2_7-{indice}"
+    elif opcion == 3:
+        texto_rojo = f"70-2_8-{indice}"
     else:
-        # MODO NORMAL (<= 2 conceptos): Marcar conceptos específicos (ej. Sueldo)
-        print(f"Detectados {len(df_percepciones)} conceptos (<= 2). Modo 'Sueldo' activado.")
-        
-        marcas_deseadas = {
-            "Sueldo": ("70-2_4-1", "1"),
-        }
+        texto_rojo = f"70-2/4-{indice}"
     
-        for index, row in df_percepciones.iterrows():
-            concepto = row["Concepto"]
-            regla = None
-            for key in marcas_deseadas:
-                if key.lower() in concepto.lower():
-                    regla = marcas_deseadas[key]
+    if opcion == 1 or opcion == 3:
+        # A: MARCAR TOTAL o SUELDO (Azul "1")
+        texto_azul_1 = "1"
+        
+        # Decidimos modo de operacion (igual que antes)
+        modo_total = len(df_percepciones) > 1
+
+        if modo_total:
+            print(f"Detectados {len(df_percepciones)} conceptos (> 1). Modo 'Total' activado.")
+            
+            key_phrase = "Total Percepc. más Otros Pagos"
+            instances = page.search_for(key_phrase)
+            if not instances:
+                key_phrase = "Total Percepc."
+                instances = page.search_for(key_phrase)
+                
+            if instances:
+                label_rect = instances[0]
+                # Clip rect hacia la derecha
+                clip_rect = fitz.Rect(label_rect.x1, label_rect.y0 - 5, page.rect.width, label_rect.y1 + 5)
+                words = page.get_text("words", clip=clip_rect)
+                words.sort(key=lambda w: w[0])
+                
+                monto_rect = None
+                monto_text = ""
+                for w in words:
+                    text = w[4]
+                    if re.match(r"[\d,]+\.\d{2}", text):
+                        monto_rect = fitz.Rect(w[:4])
+                        monto_text = text
+                        break
+                
+                if monto_rect:
+                    # 1. Resaltar en Amarillo (Highlight)
+                    annot = page.add_highlight_annot(monto_rect)
+                    annot.set_colors(stroke=(1, 1, 0)) # Amarillo
+                    annot.update()
+
+                    # Ajuste visual para modo TOTAL (Arriba)
+                    ajuste_y_total = -20# Más arriba (era -11)
+                    
+                    # Rojo sobre el número (alineado a x0)
+                    x_rojo = monto_rect.x0
+                    page.insert_text((x_rojo, monto_rect.y1 + ajuste_y_total), texto_rojo, color=(1, 0, 0), fontsize=9, fontname="helv")
+                    
+                    # Azul sobre el número (a la derecha)
+                    x_azul = monto_rect.x1 + 4
+                    page.insert_text((x_azul, monto_rect.y1 + ajuste_y_total), texto_azul_1, color=(0, 0, 1), fontsize=9, fontname="helv")
+                    
+                    print(f"MARCADO (Modo Total con Resaltado): '{key_phrase}' ({monto_text}) -> Rojo: {texto_rojo}, Azul: {texto_azul_1}")
+                else:
+                    print(f"Encontré '{key_phrase}' pero no vi monto válido.")
+            else:
+                print("No se encontró la frase de Total Percepciones.")
+
+        else:
+            # Modo SUELDO
+            print(f"Detectados {len(df_percepciones)} conceptos (<= 2). Modo 'Sueldo' activado.")
+            
+            # En opción 1, se marca Sueldo con Azul 1
+            row_sueldo = None
+            for _, row in df_percepciones.iterrows():
+                if "sueldo" in row["Concepto"].lower():
+                    row_sueldo = row
                     break
             
-            if not regla:
-                continue
-                
-            texto_rojo, texto_azul = regla
-            monto_texto = row["Gravado_Str"]
-            
-            # 1. Buscar concepto
-            concept_instances = page.search_for(concepto)
-            if not concept_instances:
-                print(f"No pude ubicar el texto del concepto: {concepto}")
-                continue
-                
-            # 2. Buscar monto
-            valor_instances = page.search_for(monto_texto)
-            if not valor_instances:
-                print(f"No encontré el texto del monto '{monto_texto}'.")
-                continue
-
-            # 3. Emparejar
-            match_pair = None
-            min_dist_y = 9999.0
-            
-            for c_rect in concept_instances:
-                for v_rect in valor_instances:
-                    dist = abs(c_rect.y1 - v_rect.y1)
-                    if dist < 10:
-                        if c_rect.x1 < v_rect.x0:
-                            if dist < min_dist_y:
-                                min_dist_y = dist
-                                match_pair = (c_rect, v_rect)
-            
-            if match_pair:
-                _, monto_rect = match_pair
-                
-                # Rojo a la izquierda
-                ancho_rojo = fitz.get_text_length(texto_rojo, fontname="helv", fontsize=9)
-                x_rojo = monto_rect.x0 - ancho_rojo - 4
-                page.insert_text((x_rojo, monto_rect.y1 + ajuste_y), texto_rojo, color=(1, 0, 0), fontsize=9, fontname="helv")
-                
-                # Azul a la derecha
-                x_azul = monto_rect.x1 + 4
-                page.insert_text((x_azul, monto_rect.y1 + ajuste_y), texto_azul, color=(0, 0, 1), fontsize=9, fontname="helv")
-                
-                print(f"MARCADO: '{concepto}' ({monto_texto}) -> Rojo: {texto_rojo}, Azul: {texto_azul}")
+            if row_sueldo is not None:
+                buscar_y_marcar_linea(page, row_sueldo["Concepto"], row_sueldo["Gravado_Str"], texto_rojo, texto_azul_1, resaltar=True)
             else:
-                print(f"No encontré alineación para '{concepto}' y '{monto_texto}'.")
+                print("No encontré el concepto 'Sueldo' en la tabla extraída.")
 
-    doc.save(ruta_salida)
+        # ---------------------------------------------------------
+        # PARTE B: MARCAR ISR (Azul "2") - Solo si Opción es 1 o 3
+        # ---------------------------------------------------------
+        texto_azul_2 = "2"
+        
+        # Buscar ISR en deducciones
+        row_isr = None
+        for _, row in df_deducciones.iterrows():
+            # Buscar "I.S.R." o "ISR"
+            if "i.s.r." in row["Concepto"].lower() or "isr" in row["Concepto"].lower():
+                row_isr = row
+                break
+        
+        if row_isr is not None:
+             buscar_y_marcar_linea(page, row_isr["Concepto"], row_isr["Total_Str"], texto_rojo, texto_azul_2, resaltar=True)
+        else:
+             print("No se encontró concepto de ISR en deducciones.")
+
+    # ---------------------------------------------------------
+    # OPCION 2: SBC + IMSS
+    # ---------------------------------------------------------
+    elif opcion == 2:
+        print("Modo Opción 2: SBC + IMSS con resaltado amarillo.")
+        
+        # A: MARCAR SBC (Azul "1")
+        # El SBC suele estar en el encabezado. Lo buscamos usando el valor extraído si existe, o el texto "SBC:".
+        sbc_val = emp_data.get("SBC") if emp_data else None
+        
+        if sbc_val:
+            # Buscamos la etiqueta "SBC:" y el valor
+            # Pasamos "SBC:" como concepto y sbc_val como monto. Forzamos resaltado.
+            buscar_y_marcar_linea(page, "SBC:", sbc_val, texto_rojo, "1", resaltar=True)
+        else:
+            print("No se encontró valor de SBC en la extracción.")
+            
+        # B: MARCAR IMSS (Azul "2")
+        row_imss = None
+        for _, row in df_deducciones.iterrows():
+            if "i.m.s.s." in row["Concepto"].lower() or "imss" in row["Concepto"].lower():
+                row_imss = row
+                break
+        
+        if row_imss is not None:
+            buscar_y_marcar_linea(page, row_imss["Concepto"], row_imss["Total_Str"], texto_rojo, "2", resaltar=True)
+        else:
+             print("No se encontró concepto de IMSS en deducciones.")
+
+    # Guardar manejando posible coincidencia de archivos
+    if ruta_origen.resolve() == ruta_salida.resolve():
+        print("Guardando incrementalmente en el mismo archivo...")
+        doc.save(doc.name, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
+    else:
+        doc.save(ruta_salida)
+        
     print(f"PDF Marcado guardado en: {ruta_salida}")
+
 
 def _project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 def _default_pdf_path() -> Path:
-    return _project_root() / "src" / "70-2_7-2.pdf"
+    return _project_root() / "src" / "70-2_4-13.pdf"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Extrae conceptos, gravado, exento y total desde PDF")
     parser.add_argument(
-        "pdf",
-        nargs="?",
-        default=str(_default_pdf_path()),
-        help="Ruta del PDF",
+        "pdfs",
+        nargs="*",
+        help="Ruta de los PDFs (opcional, si se omite abre diálogo)",
     )
+    # Argumentos adicionales para el marcado
+    parser.add_argument("--opcion", type=int, default=1, help="Opcion de marcado (1, 2, 3)")
+    # indice opcional: Si se procesa batch, el indice es automático. Si se pasa 1 archivo, se puede forzar.
+    parser.add_argument("--indice", type=int, default=None, help="Indice inicial (opcional)")
+
     args = parser.parse_args()
+    
+    rutas_pdfs = []
+    
+    # 1. Obtener archivos
+    if args.pdfs:
+        for p in args.pdfs:
+            path = Path(p).expanduser()
+            if not path.is_absolute():
+                path = (_project_root() / path).resolve()
+            if path.exists():
+                rutas_pdfs.append(path)
+            else:
+                print(f"Advertencia: Archivo no encontrado: {path}")
+    else:
+        # Modo Interactivo (Diálogo)
+        print("Abriendo diálogo de selección de archivos...")
+        try:
+            root = tk.Tk()
+            root.withdraw() # Ocultar ventana principal
+            root.attributes('-topmost', True) # Asegurar que aparezca al frente
+            
+            # Usar ruta default inicial si existe
+            init_dir = _project_root() / "src"
+            if not init_dir.exists():
+                init_dir = _project_root()
 
-    pdf_path = Path(args.pdf).expanduser()
-    if not pdf_path.is_absolute():
-        pdf_path = (_project_root() / pdf_path).resolve()
+            files = filedialog.askopenfilenames(
+                title="Seleccionar nóminas PDF",
+                initialdir=str(init_dir),
+                filetypes=[("PDF Files", "*.pdf")]
+            )
+            rutas_pdfs = [Path(f) for f in files]
+            root.destroy()
+        except Exception as e:
+            print(f"Error al abrir diálogo: {e}")
+            # Fallback a archivo default para pruebas si falla todo
+            default = _default_pdf_path()
+            if default.exists():
+                print(f"Usando archivo por defecto: {default}")
+                rutas_pdfs = [default]
 
-    if not pdf_path.exists():
-        print(f"No se encontró el PDF: {pdf_path}")
-        return 2
-
-    try:
-        # 1. Extraer datos (lectura)
-        df_percepciones, df_deducciones, emp = extraer_datos_nomina(str(pdf_path))
-        print("Datos extraídos exitosamente:")
-        
-        print(f"\n--- EMPLEADO: {emp['Numero']} - {emp['Nombre']} ---")
-        if emp.get("SBC"):
-            print(f"SBC: {emp['SBC']}")
-
-        # Ajustamos las opciones de pandas
-        pd.set_option('display.max_columns', None)
-        pd.set_option('display.width', 1000)
-        
-        print("\n--- PERCEPCIONES ---")
-        # Mostramos limpio (sin las columnas auxiliares _Str que usamos para búsqueda)
-        cols_p = [c for c in df_percepciones.columns if not c.endswith('_Str')]
-        print(df_percepciones[cols_p] if not df_percepciones.empty else "No se encontraron percepciones")
-        
-        print("\n--- DEDUCCIONES ---")
-        cols_d = [c for c in df_deducciones.columns if not c.endswith('_Str')]
-        print(df_deducciones[cols_d] if not df_deducciones.empty else "No se encontraron deducciones")
-        
-        # 2. Marcar PDF (escritura)
-        # Generamos nombre de salida: original_marcado.pdf
-        output_name = pdf_path.stem + "_marcado" + pdf_path.suffix
-        output_path = pdf_path.parent / output_name
-        
-        # Ahora pasamos solo percepciones a marcar_pdf
-        marcar_pdf(pdf_path, output_path, df_percepciones)
-
+    if not rutas_pdfs:
+        print("No se seleccionaron archivos para procesar.")
         return 0
-    except Exception as e:
-        print(f"Ocurrió un error: {e}")
-        return 1
+
+    print(f"Se procesarán {len(rutas_pdfs)} archivos. Leyendo datos para ordenamiento...")
+
+    # 2. Leer datos preliminares para ordenar
+    # Estructura: List of dicts
+    batch_data = []
+
+    for ruta in rutas_pdfs:
+        try:
+            df_p, df_d, emp = extraer_datos_nomina(str(ruta))
+            
+            # Intentar parsear numero de empleado para orden
+            num_emp = 999999
+            try:
+                if emp["Numero"]:
+                    num_emp = int(emp["Numero"])
+            except:
+                pass
+            
+            batch_data.append({
+                "ruta": ruta,
+                "df_p": df_p,
+                "df_d": df_d,
+                "emp": emp,
+                "num_emp": num_emp
+            })
+        except Exception as e:
+            print(f"Error leyendo {ruta.name}: {e}")
+
+    # 3. Ordenar por numero de empleado (menor a mayor)
+    batch_data.sort(key=lambda x: x["num_emp"])
+    
+    print("\nOrden de procesamiento (por No. Empleado):")
+    for item in batch_data:
+        print(f" - {item['emp']['Numero']} {item['emp']['Nombre']} ({item['ruta'].name})")
+    print("-" * 40)
+
+    # Preguntar opción de marcado
+    print("\nSeleccione la opción de marcado a aplicar:")
+    print(" 1. Marcar 'Total Percepciones' y 'ISR' (Ref: 70-2/4-X) -> Carpeta '70-2_4'")
+    print(" 2. Marcar 'SBC' y 'IMSS' (Ref: 70-2_7-X) -> Carpeta '70-2_7'")
+    print(" 3. Marcar 'Total Percepciones' y 'ISR' (Ref: 70-2_8-X) -> Carpeta '70-2_8'")
+    print(" 4. Generar TODAS las opciones (1, 2 y 3) en sus respectivas carpetas")
+    
+    op_input = input(f"Ingrese opción [{args.opcion}]: ").strip()
+    if op_input.isdigit():
+        opcion_user = int(op_input)
+    else:
+        opcion_user = args.opcion
+        
+    print(f"Procesando con Opción {opcion_user}...\n")
+
+    # Definir lista de trabajos: (opcion_logica, nombre_carpeta, prefijo_archivo)
+    # Nota: Usamos guion bajo en lugar de barra para nombres de carpeta seguros
+    trabajos = []
+    
+    cfg_op1 = (1, "70-2_4", "70-2_4")
+    cfg_op2 = (2, "70-2_7", "70-2_7")
+    cfg_op3 = (3, "70-2_8", "70-2_8")
+    
+    if opcion_user == 1:
+        trabajos.append(cfg_op1)
+    elif opcion_user == 2:
+        trabajos.append(cfg_op2)
+    elif opcion_user == 3:
+        trabajos.append(cfg_op3)
+    elif opcion_user == 4:
+        trabajos = [cfg_op1, cfg_op2, cfg_op3]
+    else:
+        print("Opción no válida. Se usará opción 1 por defecto.")
+        trabajos.append(cfg_op1)
+
+    # 4. Procesar y Marcar
+    start_index = args.indice if args.indice is not None else 1
+    
+    for i, item in enumerate(batch_data):
+        current_index = start_index + i
+        ruta = item["ruta"]
+        df_p = item["df_p"]
+        df_d = item["df_d"]
+        emp = item["emp"]
+        
+        print(f"[{current_index}] Procesando: {emp['Nombre']} (ID: {emp['Numero']})")
+        
+        for op_logic, folder_name, file_prefix in trabajos:
+            try:
+                # Crear carpeta de salida
+                output_dir = ruta.parent / folder_name
+                output_dir.mkdir(parents=True, exist_ok=True)
+                
+                # Nombre de archivo: prefijo-{indice}.pdf
+                output_name = f"{file_prefix}-{current_index}.pdf"
+                output_path = output_dir / output_name
+                
+                # Llamada a marcar_pdf con la opción específica de esta iteración
+                print(f"   -> Generando {folder_name}/{output_name} ...")
+                marcar_pdf(ruta, output_path, df_p, df_d, opcion=op_logic, indice=current_index, emp_data=emp)
+                
+            except Exception as e:
+                print(f"   Error al generar {folder_name}: {e}")
+
+    return 0
 
 if __name__ == "__main__":
     raise SystemExit(main())
