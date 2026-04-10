@@ -1,0 +1,14 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Virtual environment
+.venv/
+
+# Build artifacts
+build/
+dist/
+
+# OS / temp files
+desktop.ini
+~$*.xlsx

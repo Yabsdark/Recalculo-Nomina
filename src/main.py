@@ -23,7 +23,18 @@ def main() -> int:
         action="store_true",
         help="Ejecuta el flujo de consola (un solo PDF) en lugar de abrir el formulario.",
     )
+    parser.add_argument(
+        "--flet",
+        action="store_true",
+        help="Abre el formulario en Flet (batch) en lugar del formulario Tk.",
+    )
     args = parser.parse_args()
+
+    if args.flet:
+        from view.formulario_flet import run_app as run_app_flet
+
+        run_app_flet()
+        return 0
 
     if not args.cli:
         from view.formulario import run_app
