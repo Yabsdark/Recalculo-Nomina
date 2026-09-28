@@ -5,8 +5,13 @@ from pathlib import Path
 import re
 import sys
 import unicodedata
-import tkinter as tk
-from tkinter import filedialog
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except ImportError:  # Contenedores / headless (CasaOS) no traen Tk
+    tk = None  # type: ignore
+    filedialog = None  # type: ignore
 
 def _excel_salida_disponible(base_path: Path, max_tries: int = 50) -> Path:
     """Devuelve un path disponible para guardar.
@@ -48,9 +53,8 @@ def _excel_salida_disponible(base_path: Path, max_tries: int = 50) -> Path:
 
     return base_path
 
-import pdfplumber
 import pandas as pd
-import fitz  # PyMuPDF para dibujar
+import fitz  # PyMuPDF para marcar PDFs (la extracción va por Gemini)
 
 # Add project root to path to allow imports from src
 def _project_root() -> Path:
@@ -299,140 +303,13 @@ def _limpiar_linea_para_parseo(linea: str) -> str:
 
 
 def extraer_datos_nomina(ruta_pdf):
-    data_percepciones = []
-    data_deducciones = []
-    empleado = {"Numero": "", "Nombre": "", "SBC": "", "Periodo": "", "SalarioDiario": "", "DiasTrabajados": ""}
-    
-    # Regex Empleado: "009 - HUGO..." (y opcionalmente termina en Ejercicio:)
-    patron_empleado = re.compile(r"^\s*(\d+)\s+-\s+(.+?)(?:\s+Ejercicio:|\s*$)")
-    
-    # Regex SBC: "SBC: $ 123.45"
-    # Acepta 2+ decimales porque al extraer de PDFs marcados a veces quedan 3
-    patron_sbc = re.compile(r"SBC:\s*\$\s*([\d,]+\.\d{2,4})")
+    """Extrae nómina vía API Gemini (misma firma que el extractor regex anterior)."""
+    try:
+        from gemini_extract import extraer_datos_nomina_gemini
+    except ImportError:
+        from src.gemini_extract import extraer_datos_nomina_gemini  # type: ignore
 
-    # Regex Percepciones (P/OP)
-    # Captura: (1) Tipo, (2) Concepto, (3) Gravado, (4) Exento, (5) Total
-    patron_p = re.compile(r"(P|OP)\s+\d+\s+\d+\s+(.+?)\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})")
-    
-    # Regex Deducciones (D) flexible (sin anchor ^) para buscar multiples en linea
-    # Captura: (1) Agrup, (2) No, (3) Concepto, (4) Total
-    patron_d = re.compile(r"(\d{3})\s+(\d{3})\s+(.+?)\s+([\d,]+\.\d{2})")
-
-    with pdfplumber.open(ruta_pdf) as pdf:
-        pagina = pdf.pages[0] 
-        texto = pagina.extract_text() or ""
-
-        # Periodo (SEMANAL/QUINCENAL/10 días/MENSUAL/ANUAL)
-        if not empleado.get("Periodo"):
-            empleado["Periodo"] = _extraer_periodo_cfdi(texto)
-
-        # Para opción 2 (70-2_7): extraer salario diario y días trabajados/pagados si vienen en el CFDI
-        if not empleado.get("SalarioDiario"):
-            sd = _extraer_monto_por_etiqueta(texto, [
-                r"Salario\s+Diario",
-                r"Salario\s+diario",
-                r"Salario\s+Diario\s+Integrado",
-                r"Salario\s+diario\s+integrado",
-                r"Salario\s+Base\s+de\s+Cotizaci(?:o|ó)n",
-                r"Salario\s+Base\s+de\s+Cotizacion",
-            ])
-            if sd is not None:
-                empleado["SalarioDiario"] = sd
-
-        if not empleado.get("DiasTrabajados"):
-            dd = _extraer_dias_trabajados(texto)
-            if dd is not None:
-                empleado["DiasTrabajados"] = dd
-
-        for linea in texto.split('\n'):
-            # Limpieza de marcas/artefactos (si el PDF ya viene marcado)
-            linea_clean = _limpiar_linea_para_parseo(linea)
-            
-            # --- 0. Buscar datos del Empleado (si no están) ---
-            if not empleado["Numero"]:
-                match_e = patron_empleado.search(linea)
-                # Validamos que parezca un nombre capturado (longitud minima y no palabras reservadas de la estructura)
-                if match_e and "percepciones" not in match_e.group(2).lower():
-                     empleado["Numero"] = match_e.group(1)
-                     empleado["Nombre"] = match_e.group(2).strip()
-
-            # --- 0.1 Buscar SBC ---
-            if not empleado["SBC"]:
-                match_sbc = patron_sbc.search(linea_clean)
-                if match_sbc:
-                    # Normaliza a 2 decimales
-                    try:
-                        empleado["SBC"] = f"{float(match_sbc.group(1).replace(',', '')):,.2f}"
-                    except Exception:
-                        empleado["SBC"] = match_sbc.group(1)
-
-            # --- 1. Intentar Percepciones (fallback por regex si tabla no trajo nada) ---
-            offset = 0
-            match_p = patron_p.search(linea_clean)
-            if match_p:
-                tipo = match_p.group(1)     # P o OP
-                concepto = match_p.group(2) # Concepto
-                concepto = _normalizar_concepto(concepto)
-
-                # Ignorar Subsidio solo para P/OP (pero permitir continuar para buscar deducciones)
-                if "subs al empleo" not in concepto.lower():
-                    gravado_str = match_p.group(3)
-                    exento_str = match_p.group(4)
-                    total_str = match_p.group(5)
-
-                    try:
-                        gravado_float = float(gravado_str.replace(',', ''))
-                        exento_float = float(exento_str.replace(',', ''))
-                        total_float = float(total_str.replace(',', ''))
-
-                        data_percepciones.append({
-                            "Tipo": tipo,
-                            "Concepto": concepto,
-                            "Gravado": gravado_float,
-                            "Exento": exento_float,
-                            "Total": total_float,
-                            "Gravado_Str": gravado_str,
-                            "Exento_Str": exento_str,
-                            "Total_Str": total_str,
-                        })
-                    except ValueError:
-                        pass
-
-                # Avanzamos el offset para buscar deducciones en el resto de la linea
-                offset = match_p.end()
-
-            # --- 2. Intentar Deducciones (en el resto de la línea) ---
-            # Si hubo match_p, buscamos DESPUES. 
-            # Si no hubo match_p, buscamos en toda la linea (offset=0).
-            remainder = linea_clean[offset:]
-            
-            # Usamos finditer para encontrar todas las posibles deducciones en el resto de la línea
-            for match_d in patron_d.finditer(remainder):
-                # Deducción detectada
-                # Captura: (1)=Agrup, (2)=No, (3)=Concepto, (4)=Total
-                concepto_d = _normalizar_concepto(match_d.group(3))
-                total_str_d = match_d.group(4)
-                
-                # HEURISTICA: Si capturamos "Subs al Empleo" aquí, es una Percepción (OP) 
-                # que falló en patron_p (probalemente por faltar columnas) -> IGNORAR como deducción
-                if "subs al empleo" in concepto_d.lower():
-                    continue
-
-                try:
-                    total_float_d = float(total_str_d.replace(',', ''))
-                    
-                    data_deducciones.append({
-                        "Tipo": "D", # Deducción
-                        "Concepto": concepto_d,
-                        "Total": total_float_d,
-                        "Total_Str": total_str_d
-                    })
-                except ValueError:
-                    pass
-
-    df_p = pd.DataFrame(data_percepciones)
-    df_d = pd.DataFrame(data_deducciones)
-    return df_p, df_d, empleado
+    return extraer_datos_nomina_gemini(ruta_pdf)
 
 def buscar_y_marcar_linea(page, concepto_texto, monto_texto, texto_rojo, texto_azul, ajuste_y=-3, resaltar=False):
     """
@@ -1021,6 +898,9 @@ def main() -> int:
         rutas_pdfs = [p for p in it if p.is_file()]
     else:
         # Modo Interactivo (Diálogo)
+        if tk is None or filedialog is None:
+            print("Tkinter no disponible (entorno headless). Pasa PDFs por CLI o usa la UI Flet.")
+            return 2
         print("Abriendo diálogo de selección de archivos...")
         try:
             root = tk.Tk()

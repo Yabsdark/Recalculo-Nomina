@@ -1,0 +1,23 @@
+services:
+  recalculo-nomina:
+    build: .
+    container_name: recalculo-nomina
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      FLET_WEB: "1"
+      FLET_HOST: "0.0.0.0"
+      FLET_PORT: "8080"
+      OUTPUT_ROOT: "/data/output"
+      # También puedes definir GEMINI_API_KEY aquí en el panel de CasaOS
+      # GEMINI_API_KEY: "tu_clave"
+    volumes:
+      - ./data/input:/data/input
+      - ./data/output:/data/output
+      # Plantillas Excel que usa el batch
+      - ./Libro2.xlsx:/app/Libro2.xlsx:ro
+      - ./TABLA.xlsx:/app/TABLA.xlsx:ro
+      - ./Calculo_Nomina.xlsx:/app/Calculo_Nomina.xlsx:ro
+    restart: unless-stopped

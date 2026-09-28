@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import flet as ft
+from dotenv import load_dotenv
 
 # --- PALETA DE COLORES NEÓN ---
 NEON_CYAN = "#5A1CDF"
@@ -17,9 +18,43 @@ BG_COLOR = "#050505"       # Fondo casi negro
 CARD_BG = "#101010"        # Fondo de los contenedores
 TEXT_COLOR = "#FFFFFF"
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(_PROJECT_ROOT / ".env")
+
+
+def _running_in_docker() -> bool:
+    return Path("/.dockerenv").exists() or os.getenv("FLET_WEB", "").strip() in {"1", "true", "TRUE", "yes"}
+
+
+def _default_output_root() -> str:
+    raw = (os.getenv("OUTPUT_ROOT") or "").strip()
+    if raw:
+        Path(raw).mkdir(parents=True, exist_ok=True)
+        return raw
+    return ""
+
+
 def run_app() -> None:
+    host = (os.getenv("FLET_HOST") or "0.0.0.0").strip()
     try:
-        ft.run(_main, view=ft.AppView.FLET_APP)
+        port = int(os.getenv("FLET_PORT") or "8080")
+    except ValueError:
+        port = 8080
+
+    _start = getattr(ft, "run", None) or ft.app
+    web_kwargs = {"view": ft.AppView.WEB_BROWSER, "host": host, "port": port}
+
+    if _running_in_docker():
+        if sys.stdout is None:
+            sys.stdout = io.StringIO()
+        if sys.stderr is None:
+            sys.stderr = io.StringIO()
+        print(f"Iniciando Flet web en http://{host}:{port}/")
+        _start(_main, **web_kwargs)
+        return
+
+    try:
+        _start(_main, view=ft.AppView.FLET_APP)
     except Exception as ex:
         print(f"No se pudo abrir en modo escritorio ({ex}). Abriendo en navegador...")
         # En ejecutables PyInstaller --windowed, stdout/stderr pueden ser None.
@@ -29,7 +64,7 @@ def run_app() -> None:
             sys.stdout = io.StringIO()
         if sys.stderr is None:
             sys.stderr = io.StringIO()
-        ft.run(_main, view=ft.AppView.WEB_BROWSER)
+        _start(_main, **web_kwargs)
 
 def _main(page: ft.Page) -> None:
     # --- CONFIGURACIÓN DE LA PÁGINA ---
@@ -121,7 +156,7 @@ def _main(page: ft.Page) -> None:
     output_tf = ft.TextField(
         label="DIRECTORIO DE SALIDA (OPCIONAL)",
         hint_text="DEFAULT: Junto al archivo origen",
-        value="",
+        value=_default_output_root(),
         expand=True,
         bgcolor=CARD_BG,
         border_color=NEON_PINK,
@@ -216,7 +251,12 @@ def _main(page: ft.Page) -> None:
     source_detail = ft.Text("", selectable=True, color=TEXT_COLOR, font_family="Consolas", size=12)
 
     spinner = ft.ProgressRing(visible=False, color=NEON_GREEN)
-    status_text = ft.Text("> SYSTEM READY", font_family="Consolas", color=NEON_CYAN)
+    has_gemini = bool((os.getenv("GEMINI_API_KEY") or "").strip())
+    status_text = ft.Text(
+        "> SYSTEM READY | GEMINI OK" if has_gemini else "> SYSTEM READY | FALTA GEMINI_API_KEY (.env)",
+        font_family="Consolas",
+        color=NEON_GREEN if has_gemini else "orange",
+    )
 
     # --- ZOOM CONTROLS (+ / - / 100%) ---
     zoom_value = 1.0
@@ -363,6 +403,9 @@ def _main(page: ft.Page) -> None:
     # --- LÓGICA DE EJECUCIÓN (Original) ---
     def run_batch(_: ft.ControlEvent) -> None:
         nonlocal selected_files
+        if not (os.getenv("GEMINI_API_KEY") or "").strip():
+            set_status("ERROR: Falta GEMINI_API_KEY. Copia .env.example a .env y pega tu clave.")
+            return
         if not selected_files:
             set_status("ERROR: No hay archivos seleccionados.")
             return
@@ -396,7 +439,14 @@ def _main(page: ft.Page) -> None:
                 if not candidate.exists():
                     candidate = base_out
 
-                os.startfile(str(candidate))
+                if hasattr(os, "startfile"):
+                    os.startfile(str(candidate))  # type: ignore[attr-defined]
+                elif not Path("/.dockerenv").exists():
+                    import subprocess
+
+                    subprocess.Popen(["xdg-open", str(candidate)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    set_status(f"Terminado. Salida en: {candidate}")
             except Exception as ex:
                 set_status(f"Terminado (No se pudo abrir carpeta: {ex})")
 
