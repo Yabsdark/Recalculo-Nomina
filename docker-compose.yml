@@ -10,14 +10,13 @@ services:
       FLET_WEB: "1"
       FLET_HOST: "0.0.0.0"
       FLET_PORT: "8080"
+      FLET_SECRET_KEY: "recalculo-nomina-local"
       OUTPUT_ROOT: "/data/output"
       # También puedes definir GEMINI_API_KEY aquí en el panel de CasaOS
       # GEMINI_API_KEY: "tu_clave"
     volumes:
-      - ./data/input:/data/input
-      - ./data/output:/data/output
-      # Plantillas Excel que usa el batch
-      - ./Libro2.xlsx:/app/Libro2.xlsx:ro
+      - ./data:/app/data
       - ./TABLA.xlsx:/app/TABLA.xlsx:ro
+      - ./Libro2.xlsx:/app/Libro2.xlsx:ro
       - ./Calculo_Nomina.xlsx:/app/Calculo_Nomina.xlsx:ro
     restart: unless-stopped

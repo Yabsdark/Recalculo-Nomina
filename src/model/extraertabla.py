@@ -541,6 +541,86 @@ def _default_pdf_path() -> Path:
     return _project_root() / "src" / "70-2_4-13.pdf"
 
 
+def _copiar_hoja(src, dest_wb, title: str) -> None:
+    from copy import copy
+    from openpyxl.cell.cell import Cell
+
+    if title in dest_wb.sheetnames:
+        return
+    dest = dest_wb.create_sheet(title)
+    for row in src.iter_rows():
+        for cell in row:
+            if not isinstance(cell, Cell):
+                continue
+            new = dest.cell(row=cell.row, column=cell.column, value=cell.value)
+            if cell.has_style:
+                new.font = copy(cell.font)
+                new.border = copy(cell.border)
+                new.fill = copy(cell.fill)
+                new.number_format = cell.number_format
+                new.alignment = copy(cell.alignment)
+    for col, dim in src.column_dimensions.items():
+        dest.column_dimensions[col].width = dim.width
+    for row_idx, dim in src.row_dimensions.items():
+        dest.row_dimensions[row_idx].height = dim.height
+    for merged in list(src.merged_cells.ranges):
+        dest.merge_cells(str(merged))
+
+
+def _escribir_resultado(base: Path, piezas: list[tuple[Path, str]]) -> Path | None:
+    """Arma Resultado.xlsx solo con 70-2-4, 70-2-7, 70-2-8 y TABLAS."""
+    from openpyxl import Workbook, load_workbook
+
+    if not piezas and generar_excel_consolidado is None:
+        return None
+    base.mkdir(parents=True, exist_ok=True)
+    hojas: dict = {}
+    abiertos = []
+    temporales: list[Path] = []
+    try:
+        for path, title in piezas:
+            wb = load_workbook(path)
+            abiertos.append(wb)
+            if title in wb.sheetnames:
+                hojas[title] = wb[title]
+            if "TABLAS" in wb.sheetnames:
+                hojas["TABLAS"] = wb["TABLAS"]
+        if "TABLAS" not in hojas and generar_excel_consolidado is not None:
+            tmp = base / "_tablas_tmp.xlsx"
+            generar_excel_consolidado([], tmp, sheet_name="70-2-4")
+            temporales.append(tmp)
+            wb = load_workbook(tmp)
+            abiertos.append(wb)
+            if "TABLAS" in wb.sheetnames:
+                hojas["TABLAS"] = wb["TABLAS"]
+        if not hojas:
+            return None
+        dest = Workbook()
+        for name in ("70-2-4", "70-2-7", "70-2-8", "TABLAS"):
+            src = hojas.get(name)
+            if src is not None:
+                _copiar_hoja(src, dest, name)
+        if "Sheet" in dest.sheetnames and len(dest.sheetnames) > 1:
+            del dest["Sheet"]
+        out = base / "Resultado.xlsx"
+        dest.save(out)
+        for path, _title in piezas:
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        for tmp in temporales:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+        print(f" -> Resultado.xlsx ({', '.join(dest.sheetnames)})")
+        return out
+    finally:
+        for wb in abiertos:
+            wb.close()
+
+
 def procesar_batch(
     rutas_pdfs: list[Path] | None = None,
     *,
@@ -662,6 +742,7 @@ def procesar_batch(
 
     datos_excel_consolidados: dict[str, list[dict]] = {}
     datos_excel_consolidados_imss: dict[str, list[dict]] = {}
+    piezas_excel: list[tuple[Path, str]] = []
 
     for i, item in enumerate(batch_data):
         current_index = start_index + i
@@ -820,7 +901,9 @@ def procesar_batch(
                 if excel_path != excel_path_base:
                     print(f" -> Aviso: {excel_path_base.name} está abierto/bloqueado; guardando como {excel_path.name}")
                 print(f" -> Creando {excel_path.name} en {out_dir.name} ({len(lista_datos)} emp)...")
-                generar_excel_consolidado(lista_datos, excel_path)
+                sheet_name = "70-2-8" if out_dir.name == "70-2_8" else "70-2-4"
+                generar_excel_consolidado(lista_datos, excel_path, sheet_name=sheet_name)
+                piezas_excel.append((excel_path, sheet_name))
             except Exception as e:
                 print(f"    Error generando Excel consolidado: {e}")
             else:
@@ -837,10 +920,20 @@ def procesar_batch(
                     print(f" -> Aviso: {excel_path_base.name} está abierto/bloqueado; guardando como {excel_path.name}")
                 print(f" -> Creando {excel_path.name} en {out_dir.name} ({len(lista_datos)} emp)...")
                 generar_excel_imss_consolidado(lista_datos, excel_path, plantilla="Libro2.xlsx", hoja="Hoja2")
+                piezas_excel.append((excel_path, "70-2-7"))
             except Exception as e:
                 print(f"    Error generando Excel consolidado (70-2_7): {e}")
             else:
                 print("    [OK]")
+
+    resultado_base = out_root
+    if resultado_base is None and batch_data:
+        resultado_base = batch_data[0]["ruta"].parent
+    if resultado_base is not None and piezas_excel:
+        try:
+            _escribir_resultado(resultado_base, piezas_excel)
+        except Exception as ex:
+            print(f"    Error armando Resultado.xlsx: {ex}")
 
     return 0
 

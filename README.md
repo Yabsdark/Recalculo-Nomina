@@ -31,23 +31,99 @@ PYTHONPATH=src python src/entry_flet.py
 - Sin Docker: intenta ventana de escritorio; si falla, abre navegador.
 - Con `FLET_WEB=1`: siempre web en `http://0.0.0.0:8080/`.
 
-## Docker / CasaOS
+## Llevarlo a CasaOS (otra computadora)
+
+Esta laptop no se queda como servidor. En la máquina con CasaOS haz esto, en orden.
+
+### 1. En esta laptop, arma la copia
+
+Abre una terminal y corre:
 
 ```bash
-cp .env.example .env   # pega GEMINI_API_KEY
-mkdir -p data/input data/output
+cd /home/ti/Documentos
+tar -czf Recalculo-Nomina-casaos.tar.gz \
+  --exclude='Recalculo-Nomina/.venv' \
+  --exclude='Recalculo-Nomina/venv' \
+  --exclude='Recalculo-Nomina/data' \
+  --exclude='Recalculo-Nomina/.git' \
+  Recalculo-Nomina
+```
+
+Eso crea `/home/ti/Documentos/Recalculo-Nomina-casaos.tar.gz`.
+
+El archivo `.env` (con `GEMINI_API_KEY`) sí entra en ese paquete porque está dentro de la carpeta. No lo subas a internet ni a un chat. Llévalo en USB o por la red de tu casa.
+
+### 2. En la PC de CasaOS
+
+1. CasaOS ya trae Docker. Compruébalo en una terminal de esa PC: `docker --version` y `docker compose version`. Si `docker compose` no existe, prueba `docker-compose version`.
+2. Copia el `.tar.gz` a esa PC, por ejemplo a `/DATA/AppData/`.
+3. Descomprímelo:
+
+```bash
+cd /DATA/AppData
+tar -xzf Recalculo-Nomina-casaos.tar.gz
+cd Recalculo-Nomina
+```
+
+4. Revisa que exista `.env` y que `GEMINI_API_KEY=` no esté vacío:
+
+```bash
+grep GEMINI_API_KEY .env
+```
+
+Si no hay `.env`:
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Pega la clave, guarda (Ctrl+O, Enter, Ctrl+X).
+
+5. Construye y arranca (tarda varios minutos la primera vez; esa PC necesita internet):
+
+```bash
+mkdir -p data/input data/uploads data/output data/downloads
 docker compose up -d --build
 ```
 
-Abre: `http://IP-DE-TU-CASAOS:8080/`
+6. Mira que quedó corriendo:
 
-### CasaOS (Custom App)
+```bash
+docker compose ps
+```
 
-1. Copia este repo a la máquina CasaOS (o clónalo).
-2. Crea `.env` con `GEMINI_API_KEY`.
-3. En CasaOS → **App Store** → **Install a customized app** / Compose, usa el `docker-compose.yml` de este repo.
-4. Publica el puerto **8080**.
-5. Sube PDFs desde la UI (o colócalos en `data/input` si montas volúmenes) y mira salidas en `data/output`.
+La columna de estado debe decir `Up`.
+
+7. Anota la IP de esa PC:
+
+```bash
+hostname -I
+```
+
+8. En cualquier equipo de la misma Wi‑Fi abre:
+
+```text
+http://IP-DE-CASAOS:8080/
+```
+
+Ejemplo: `http://192.168.100.50:8080/`
+
+### 3. Cómo se usa ahí
+
+1. **Cargar datos (PDF)**, elegir los PDF y **Abrir**.
+2. Dejar **Modo 4** si quieres 70-2-4, 70-2-7 y 70-2-8 juntos.
+3. **Ejecutar proceso**.
+4. A la derecha salen botones **Descargar** de cada PDF, de `Resultado.xlsx` y del ZIP.
+
+Los archivos también quedan en la PC de CasaOS, dentro de `Recalculo-Nomina/data/output` y `Recalculo-Nomina/data/downloads`.
+
+### 4. Si algo falla
+
+- Página no abre: `docker compose logs --tail 80` en la carpeta del proyecto.
+- Puerto ocupado: cambia en `docker-compose.yml` la línea `"8080:8080"` por `"8081:8080"` y entra por el puerto 8080 de la izquierda cambiado, es decir `http://IP:8081/`.
+- Para apagarlo: `docker compose down` dentro de la carpeta.
+- Para volver a prenderlo después de un reinicio: `docker compose up -d` (no hace falta `--build` si no cambiaste código).
 
 ## Qué hace Gemini vs qué sigue en Python
 
