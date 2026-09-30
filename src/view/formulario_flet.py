@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import flet as ft
+from dotenv import load_dotenv
 
 # --- PALETA DE COLORES NEÓN ---
 NEON_CYAN = "#5A1CDF"
@@ -17,9 +18,60 @@ BG_COLOR = "#050505"       # Fondo casi negro
 CARD_BG = "#101010"        # Fondo de los contenedores
 TEXT_COLOR = "#FFFFFF"
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]  # .../Recalculo-Nomina (archivo está en src/view/)
+load_dotenv(_PROJECT_ROOT / ".env")
+load_dotenv()  # también toma variables ya exportadas en el entorno
+
+
+def _running_in_docker() -> bool:
+    return Path("/.dockerenv").exists() or os.getenv("FLET_WEB", "").strip() in {"1", "true", "TRUE", "yes"}
+
+
+def _default_output_root() -> str:
+    raw = (os.getenv("OUTPUT_ROOT") or "").strip()
+    if raw:
+        Path(raw).mkdir(parents=True, exist_ok=True)
+        return raw
+    return ""
+
+
 def run_app() -> None:
+    host = (os.getenv("FLET_HOST") or "0.0.0.0").strip()
     try:
-        ft.run(_main, view=ft.AppView.FLET_APP)
+        port = int(os.getenv("FLET_PORT") or "8080")
+    except ValueError:
+        port = 8080
+
+    # Flet web exige esta clave para aceptar la subida de PDFs desde el navegador.
+    if not (os.getenv("FLET_SECRET_KEY") or "").strip():
+        os.environ["FLET_SECRET_KEY"] = "recalculo-nomina-local"
+
+    downloads = _PROJECT_ROOT / "data" / "downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
+
+    upload_dir = _PROJECT_ROOT / "data" / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    _start = getattr(ft, "run", None) or ft.app
+    web_kwargs = {
+        "view": ft.AppView.WEB_BROWSER,
+        "host": host,
+        "port": port,
+        "upload_dir": str(upload_dir),
+        "assets_dir": str(downloads),
+    }
+
+    if _running_in_docker():
+        if sys.stdout is None:
+            sys.stdout = io.StringIO()
+        if sys.stderr is None:
+            sys.stderr = io.StringIO()
+        print(f"Iniciando Flet web en http://{host}:{port}/")
+        _start(_main, **web_kwargs)
+        return
+
+    try:
+        _start(_main, view=ft.AppView.FLET_APP, upload_dir=str(upload_dir))
     except Exception as ex:
         print(f"No se pudo abrir en modo escritorio ({ex}). Abriendo en navegador...")
         # En ejecutables PyInstaller --windowed, stdout/stderr pueden ser None.
@@ -29,7 +81,7 @@ def run_app() -> None:
             sys.stdout = io.StringIO()
         if sys.stderr is None:
             sys.stderr = io.StringIO()
-        ft.run(_main, view=ft.AppView.WEB_BROWSER)
+        _start(_main, **web_kwargs)
 
 def _main(page: ft.Page) -> None:
     # --- CONFIGURACIÓN DE LA PÁGINA ---
@@ -72,9 +124,7 @@ def _main(page: ft.Page) -> None:
         pick_files_btn.disabled = b
         clear_btn.disabled = b
         option_dd.disabled = b
-        output_tf.disabled = b
         uma_tf.disabled = b
-        pick_output_btn.disabled = b
         spinner.visible = b
         # Opacidad para dar efecto de "desactivado"
         if main_container is not None:
@@ -82,11 +132,12 @@ def _main(page: ft.Page) -> None:
         page.update()
 
     files_picker = ft.FilePicker()
-    output_picker = ft.FilePicker()
+    page.overlay.append(files_picker)
+    page.update()
 
-    # En algunos runtimes/clients de Flet puede aparecer "Unknown control: FilePicker"
-    # si se agregan los pickers al overlay. Para máxima compatibilidad, aquí NO se
-    # agregan al árbol de controles; solo se invocan sus métodos.
+    upload_root = _PROJECT_ROOT / "data" / "uploads"
+    upload_root.mkdir(parents=True, exist_ok=True)
+    _pending_upload_names: set[str] = set()
 
     # --- COMPONENTES VISUALES ESTILIZADOS ---
 
@@ -117,20 +168,7 @@ def _main(page: ft.Page) -> None:
         label_style=ft.TextStyle(color=NEON_PINK),
     )
 
-    # 3. TextField Estilizado
-    output_tf = ft.TextField(
-        label="DIRECTORIO DE SALIDA (OPCIONAL)",
-        hint_text="DEFAULT: Junto al archivo origen",
-        value="",
-        expand=True,
-        bgcolor=CARD_BG,
-        border_color=NEON_PINK,
-        focused_border_color=NEON_CYAN,
-        text_style=ft.TextStyle(color=TEXT_COLOR),
-        label_style=ft.TextStyle(color=NEON_PINK),
-    )
-
-    # 4. TextField UMA
+    # 3. UMA (la salida se descarga al terminar; no se elige carpeta)
     uma_tf = ft.TextField(
         label="UMA Diario",
         hint_text="2024: $108.57", 
@@ -143,51 +181,154 @@ def _main(page: ft.Page) -> None:
         label_style=ft.TextStyle(color=NEON_PINK),
     )
 
-    # --- LÓGICA DE ARCHIVOS (Original) ---
-    async def _pick_files(_: ft.ControlEvent) -> None:
-        nonlocal selected_files
-        try:
-            res = files_picker.pick_files(
-                dialog_title="Seleccionar nóminas PDF",
-                allow_multiple=True,
-                file_type=ft.FilePickerFileType.CUSTOM,
-                allowed_extensions=["pdf"],
+    # --- LÓGICA DE ARCHIVOS ---
+    file_rows = ft.Column(scroll=ft.ScrollMode.AUTO, expand=True, spacing=0)
+
+    def _refresh_file_list(message: str | None = None) -> None:
+        source_label.value = (
+            f"ARCHIVOS CARGADOS: [{len(selected_files)}]" if selected_files else "ESPERANDO DATOS..."
+        )
+        source_label.color = NEON_GREEN if selected_files else "grey"
+        rows: list[ft.Control] = []
+        for path in selected_files[:40]:
+            def _remove(path: Path = path):
+                def _rm(_: ft.ControlEvent) -> None:
+                    nonlocal selected_files
+                    target = path.resolve()
+                    selected_files = [item for item in selected_files if item.resolve() != target]
+                    _refresh_file_list(f"Quitado: {path.name}")
+                return _rm
+
+            rows.append(
+                ft.Row(
+                    [
+                        ft.Text(
+                            f">> {path.name}",
+                            expand=True,
+                            color=TEXT_COLOR,
+                            font_family="Consolas",
+                            size=12,
+                            no_wrap=True,
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.CLOSE,
+                            icon_color="#ff4d4d",
+                            icon_size=16,
+                            tooltip="Quitar este PDF",
+                            on_click=_remove(),
+                        ),
+                    ],
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                )
             )
-            files = await res if inspect.isawaitable(res) else res
-        except Exception as ex:
-            set_status(f"ERROR GUI: {ex}")
+        if len(selected_files) > 40:
+            rows.append(ft.Text(f"... (+{len(selected_files) - 40} más)", color="grey", size=12))
+        file_rows.controls = rows
+        if message:
+            set_status(message)
+        else:
+            page.update()
+
+    def _apply_selected(files: list[Path]) -> None:
+        nonlocal selected_files
+        incoming = [p for p in files if p.exists() and p.suffix.lower() == ".pdf"]
+        seen = {p.resolve() for p in selected_files}
+        added = 0
+        for path in incoming:
+            key = path.resolve()
+            if key in seen:
+                continue
+            seen.add(key)
+            selected_files.append(path)
+            added += 1
+        if not incoming:
+            set_status("ERROR: No se pudieron cargar los PDF.")
+            page.update()
             return
+        if added == 0:
+            _refresh_file_list("Esos PDF ya estaban en la lista.")
+            return
+        _refresh_file_list(f"Agregados {added}. Total: {len(selected_files)}.")
+
+    def _finish_uploads_if_ready() -> None:
+        if not _pending_upload_names:
+            return
+        ready = [upload_root / n for n in list(_pending_upload_names) if (upload_root / n).exists()]
+        if len(ready) < len(_pending_upload_names):
+            return
+        _pending_upload_names.clear()
+        _apply_selected(ready)
+
+    def _on_files_result(e: ft.FilePickerResultEvent) -> None:
+        files = e.files or []
         if not files:
+            set_status("Cancelado: no se eligieron PDF.")
+            page.update()
             return
-        selected_files = [Path(f.path) for f in files if getattr(f, "path", None)]
-        
-        # Actualización visual de la lista
-        source_label.value = f"ARCHIVOS CARGADOS: [{len(selected_files)}]"
-        source_label.color = NEON_GREEN
-        
-        file_list_str = "\n".join([f">> {p.name}" for p in selected_files[:25]])
-        if len(selected_files) > 25:
-            file_list_str += f"\n... (+{len(selected_files)-25} archivos ocultos)"
-        
-        source_detail.value = file_list_str
-        set_status("Archivos cargados correctamente.")
+
+        resolved: list[Path] = []
+        need_upload: list[ft.FilePickerUploadFile] = []
+        _pending_upload_names.clear()
+
+        try:
+            for f in files:
+                path = getattr(f, "path", None)
+                name = getattr(f, "name", None) or (Path(path).name if path else None)
+                if path and Path(path).exists():
+                    resolved.append(Path(path))
+                elif name:
+                    _pending_upload_names.add(name)
+                    need_upload.append(
+                        ft.FilePickerUploadFile(name, upload_url=page.get_upload_url(name, 600))
+                    )
+        except Exception as ex:
+            set_status(f"ERROR al preparar la carga: {ex}")
+            page.update()
+            return
+
+        if resolved and not need_upload:
+            _apply_selected(resolved)
+            return
+
+        if need_upload:
+            try:
+                set_status(f"Subiendo {len(need_upload)} PDF(s)...")
+                page.update()
+                files_picker.upload(need_upload)
+            except Exception as ex:
+                set_status(f"ERROR al subir PDFs: {ex}")
+                page.update()
+            return
+
+        set_status("ERROR: No se pudieron leer las rutas de los PDF.")
         page.update()
 
-    async def _pick_output(_: ft.ControlEvent) -> None:
-        try:
-            res = output_picker.get_directory_path(dialog_title="Seleccionar carpeta de salida")
-            path = await res if inspect.isawaitable(res) else res
-        except Exception as ex:
-            set_status(f"ERROR GUI: {ex}")
+    def _on_files_upload(e: ft.FilePickerUploadEvent) -> None:
+        if e.error:
+            set_status(f"ERROR al subir {e.file_name}: {e.error}")
+            _pending_upload_names.discard(e.file_name or "")
+            page.update()
             return
-        if not path:
-            return
-        output_tf.value = path
+        # progress 1.0 = listo
+        if e.progress is None or e.progress >= 1:
+            _finish_uploads_if_ready()
+
+    files_picker.on_result = _on_files_result
+    files_picker.on_upload = _on_files_upload
+
+    def _pick_files(_: ft.ControlEvent) -> None:
+        set_status("Elige los PDF y pulsa Abrir...")
         page.update()
+        files_picker.pick_files(
+            dialog_title="Seleccionar nóminas PDF",
+            allow_multiple=True,
+            file_type=ft.FilePickerFileType.CUSTOM,
+            allowed_extensions=["pdf"],
+        )
 
     # --- BOTONES NEÓN ---
     
-    # Botón Agregar
     pick_files_btn = ft.ElevatedButton(
         "CARGAR DATOS (PDF)", 
         icon=ft.Icons.UPLOAD_FILE,
@@ -199,24 +340,17 @@ def _main(page: ft.Page) -> None:
         )
     )
 
-    # Botón Salida
-    pick_output_btn = ft.OutlinedButton(
-        "EXAMINAR...", 
-        icon=ft.Icons.FOLDER_OPEN,
-        on_click=_pick_output,
-        style=ft.ButtonStyle(
-            color=NEON_PINK,
-            side=ft.BorderSide(1, NEON_PINK),
-            shape=ft.RoundedRectangleBorder(radius=5),
-        )
-    )
-
     # Displays de texto
     source_label = ft.Text("ESPERANDO DATOS...", color="grey", weight="bold")
     source_detail = ft.Text("", selectable=True, color=TEXT_COLOR, font_family="Consolas", size=12)
 
     spinner = ft.ProgressRing(visible=False, color=NEON_GREEN)
-    status_text = ft.Text("> SYSTEM READY", font_family="Consolas", color=NEON_CYAN)
+    has_gemini = bool((os.getenv("GEMINI_API_KEY") or "").strip())
+    status_text = ft.Text(
+        "> SYSTEM READY | GEMINI OK" if has_gemini else "> SYSTEM READY | FALTA GEMINI_API_KEY (.env)",
+        font_family="Consolas",
+        color=NEON_GREEN if has_gemini else "orange",
+    )
 
     # --- ZOOM CONTROLS (+ / - / 100%) ---
     zoom_value = 1.0
@@ -232,11 +366,9 @@ def _main(page: ft.Page) -> None:
 
         # Mantener color actual y ajustar solo tamaño
         opt_color = option_dd.text_style.color if option_dd.text_style else TEXT_COLOR
-        out_color = output_tf.text_style.color if output_tf.text_style else TEXT_COLOR
         uma_color = uma_tf.text_style.color if uma_tf.text_style else TEXT_COLOR
         
         option_dd.text_style = ft.TextStyle(color=opt_color, size=int(14 * z))
-        output_tf.text_style = ft.TextStyle(color=out_color, size=int(14 * z))
         
         uma_tf.width = int(150 * z)
         uma_tf.text_style = ft.TextStyle(color=uma_color, size=int(14 * z))
@@ -348,10 +480,10 @@ def _main(page: ft.Page) -> None:
     def clear_all(_: ft.ControlEvent) -> None:
         nonlocal selected_files
         selected_files = []
+        file_rows.controls = []
         source_label.value = "ESPERANDO DATOS..."
         source_label.color = "grey"
-        source_detail.value = ""
-        set_status("Memoria limpia.")
+        set_status("Lista vacía.")
         page.update()
 
     clear_btn = ft.TextButton(
@@ -363,6 +495,9 @@ def _main(page: ft.Page) -> None:
     # --- LÓGICA DE EJECUCIÓN (Original) ---
     def run_batch(_: ft.ControlEvent) -> None:
         nonlocal selected_files
+        if not (os.getenv("GEMINI_API_KEY") or "").strip():
+            set_status("ERROR: Falta GEMINI_API_KEY. Copia .env.example a .env y pega tu clave.")
+            return
         if not selected_files:
             set_status("ERROR: No hay archivos seleccionados.")
             return
@@ -372,33 +507,58 @@ def _main(page: ft.Page) -> None:
         except Exception:
             opcion = 1
 
-        out_root = (output_tf.value or "").strip()
-        output_root = Path(out_root) if out_root else None
+        from datetime import datetime
+        import zipfile
 
-        def _open_output_folder() -> None:
-            try:
-                if output_root is not None:
-                    base_out = output_root
-                else:
-                    base_out = selected_files[0].parent
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_root = _PROJECT_ROOT / "data" / "output" / stamp
 
-                folder_by_option = {
-                    1: "70-2_4",
-                    2: "70-2_7",
-                    3: "70-2_8",
-                }
+        def _download_zip() -> None:
+            import shutil
 
-                if opcion == 4:
-                    candidate = base_out
-                else:
-                    candidate = base_out / folder_by_option.get(opcion, "70-2_4")
+            if not output_root.exists():
+                set_status("Terminado, pero no se generaron archivos.")
+                return
+            files = [p for p in output_root.rglob("*") if p.is_file()]
+            if not files:
+                set_status("Terminado, pero la carpeta de salida quedó vacía.")
+                return
+            public = _PROJECT_ROOT / "data" / "downloads" / stamp
+            if public.exists():
+                shutil.rmtree(public)
+            public.mkdir(parents=True, exist_ok=True)
+            links: list[tuple[str, str]] = []
+            for path in files:
+                rel = path.relative_to(output_root).as_posix()
+                dest = public / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dest)
+                links.append((path.name, f"/{stamp}/{rel}"))
+            zip_name = f"nomina-{stamp}.zip"
+            zip_path = public / zip_name
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for path in files:
+                    archive.write(path, path.relative_to(output_root).as_posix())
+            links.append((zip_name, f"/{stamp}/{zip_name}"))
 
-                if not candidate.exists():
-                    candidate = base_out
+            def _rank(item: tuple[str, str]) -> tuple[int, str]:
+                name = item[0].lower()
+                if name.endswith(".xlsx"):
+                    return (0, name)
+                if name.endswith(".pdf"):
+                    return (1, name)
+                return (2, name)
 
-                os.startfile(str(candidate))
-            except Exception as ex:
-                set_status(f"Terminado (No se pudo abrir carpeta: {ex})")
+            download_rows.controls = [
+                ft.TextButton(
+                    f"Descargar {name}",
+                    url=url,
+                    url_target=ft.UrlTarget.BLANK,
+                    style=ft.ButtonStyle(color=NEON_GREEN),
+                )
+                for name, url in sorted(links, key=_rank)
+            ]
+            set_status(f"Listo. Pulsa Descargar ({len(links)} archivos, incluye los PDF).")
 
         def _worker() -> None:
             try:
@@ -429,11 +589,13 @@ def _main(page: ft.Page) -> None:
             except Exception as ex:
                 set_status(f"CRITICAL ERROR: {ex}")
             finally:
-                set_status("PROCESO TERMINADO EXITOSAMENTE")
-                # Pequeño delay para que se vea el mensaje antes de abrir carpeta
+                set_status("PROCESO TERMINADO. Preparando descarga...")
                 import time
-                time.sleep(0.5) 
-                _open_output_folder()
+                time.sleep(0.3)
+                try:
+                    _download_zip()
+                except Exception as ex:
+                    set_status(f"Terminado, pero no se pudo descargar: {ex}")
                 set_busy(False)
 
         set_busy(True)
@@ -441,6 +603,7 @@ def _main(page: ft.Page) -> None:
         page.run_thread(_worker)
 
     # Botón Principal (RUN) - Con efecto Glow fuerte
+    download_rows = ft.Column(spacing=0, scroll=ft.ScrollMode.AUTO, height=180)
     run_action_btn = ft.ElevatedButton(
         "EJECUTAR PROCESO",
         icon=ft.Icons.PLAY_ARROW,
@@ -473,7 +636,7 @@ def _main(page: ft.Page) -> None:
             ft.Text("LOG DE ARCHIVOS:", color=NEON_CYAN, size=12),
             source_label,
             ft.Divider(color=NEON_CYAN, opacity=0.5),
-            ft.Column([source_detail], scroll=ft.ScrollMode.AUTO, expand=True)
+            file_rows,
         ]),
         bgcolor="#0a0a0a",
         border=ft.border.all(1, NEON_CYAN),
@@ -491,15 +654,10 @@ def _main(page: ft.Page) -> None:
             ft.Container(height=10),
             ft.Row(
                 [
-                    output_tf, 
-                    pick_output_btn, 
-                    ft.Container(width=20), 
-                    ft.Column([
-                        uma_tf,
-                        ft.Text("Default 2024: $108.57", size=10, color="grey")
-                    ], spacing=2)
-                ], 
-                vertical_alignment=ft.CrossAxisAlignment.START
+                    uma_tf,
+                    ft.Text("UMA diario. Default 2024: $108.57", size=12, color="grey"),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
         ]),
         padding=20,
@@ -552,8 +710,6 @@ def _main(page: ft.Page) -> None:
         page.bgcolor = bg
         option_dd.bgcolor = card_bg
         option_dd.text_style = ft.TextStyle(color=text)
-        output_tf.bgcolor = card_bg
-        output_tf.text_style = ft.TextStyle(color=text)
         uma_tf.bgcolor = card_bg
         uma_tf.text_style = ft.TextStyle(color=text)
         source_detail.color = text
@@ -627,8 +783,10 @@ def _main(page: ft.Page) -> None:
                 [
                     ft.Text("CONTROL:", color=NEON_PINK),
                     run_btn,
+                    ft.Text("DESCARGAS:", color=NEON_GREEN, size=12),
+                    download_rows,
                 ],
-                alignment=ft.MainAxisAlignment.CENTER,
+                alignment=ft.MainAxisAlignment.START,
             ),
         ],
         vertical_alignment=ft.CrossAxisAlignment.START,

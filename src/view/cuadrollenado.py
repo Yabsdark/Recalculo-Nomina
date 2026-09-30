@@ -203,7 +203,7 @@ def _leer_subsidio_empleo_desde_tabla_xlsx() -> list[list[object]]:
 def q2(x):
     return float(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
-def generar_excel_consolidado(datos_empleados: list, output_path: Path):
+def generar_excel_consolidado(datos_empleados: list, output_path: Path, sheet_name: str = "70-2-4"):
     """
         Genera un solo Excel con todos los empleados en la hoja "CalculoISR".
         - 4 cuadros por fila (se apilan hacia abajo).
@@ -213,7 +213,7 @@ def generar_excel_consolidado(datos_empleados: list, output_path: Path):
         - Fórmulas en INGLÉS (OOXML) para evitar #NOMBRE? en Excel.
     """
     wb = xlsxwriter.Workbook(str(output_path))
-    ws = wb.add_worksheet("70-2_4_Automatizada")
+    ws = wb.add_worksheet(sheet_name)
     
     # ---------------------------
     # HOJA TABLAS (Datos Globales)

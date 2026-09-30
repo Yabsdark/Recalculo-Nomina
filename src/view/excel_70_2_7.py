@@ -328,7 +328,7 @@ def generar_nomina_consolidada(
     fmt_hidden = wb.add_format({"num_format": ";;;"})
 
     # Una sola hoja, como lo necesitas
-    page_ws = wb.add_worksheet("70-2_7")
+    page_ws = wb.add_worksheet("70-2-7")
     try:
         page_ws.hide_gridlines(2)
     except Exception:

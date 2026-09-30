@@ -4,11 +4,22 @@ __pycache__/
 
 # Virtual environment
 .venv/
+venv/
+
+# Secrets
+.env
 
 # Build artifacts
 build/
 dist/
 
+# Runtime data (CasaOS / local)
+data/input/
+data/output/
+data/uploads/
+data/downloads/
+
 # OS / temp files
 desktop.ini
 ~$*.xlsx
+*.log
